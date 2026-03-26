@@ -1,0 +1,112 @@
+version: '3.8'
+
+services:
+  ollama:
+    image: ollama/ollama:latest
+    container_name: ollama
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama_data:/root/.ollama
+    environment:
+      - OLLAMA_HOST=0.0.0.0
+    deploy:
+      replicas: 1
+      resources:
+        limits:
+          memory: 8G
+        reservations:
+          memory: 4G
+    restart: unless-stopped
+    networks:
+      - rab-network
+
+  openclaw-core:
+    build:
+      context: ./core
+      dockerfile: Dockerfile
+    container_name: openclaw-core
+    ports:
+      - "3000:3000"
+    volumes:
+      - ./core/output:/app/output
+      - /var/run/docker.sock:/var/run/docker.sock
+    environment:
+      - NODE_ENV=production
+      - OLLAMA_URL=http://ollama:11434
+      - OPENROUTER_KEY=${OPENROUTER_KEY:-}
+      - OUTPUT_DIR=/app/output
+      - CORE_API_KEY=${CORE_API_KEY:-}
+    depends_on:
+      - ollama
+    restart: unless-stopped
+    networks:
+      - rab-network
+    deploy:
+      replicas: 2
+
+  telegram-bot:
+    build:
+      context: ./telegram-bot
+      dockerfile: Dockerfile
+    container_name: telegram-bot
+    ports:
+      - "3001:3001"
+    volumes:
+      - ./telegram-bot/orders.json:/app/orders.json
+    environment:
+      - NODE_ENV=production
+      - TELEGRAM_BOT_TOKEN=${TELEGRAM_BOT_TOKEN:-}
+      - TELEGRAM_TOKEN=${TELEGRAM_TOKEN:-}
+      - CORE_URL=http://openclaw-core:3000
+      - ADMIN_IDS=${ADMIN_IDS:-}
+      - ORDERS_FILE=/app/orders.json
+    depends_on:
+      - openclaw-core
+    restart: unless-stopped
+    networks:
+      - rab-network
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: frontend
+    ports:
+      - "5173:5173"
+    environment:
+      - VITE_API_URL=http://openclaw-core:3000
+      - VITE_OLLAMA_URL=http://ollama:11434
+      - VITE_TELEGRAM_TOKEN=${TELEGRAM_BOT_TOKEN:-}
+    depends_on:
+      - openclaw-core
+    restart: unless-stopped
+    networks:
+      - rab-network
+
+  nginx:
+    image: nginx:alpine
+    container_name: nginx-proxy
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./nginx/conf.d:/etc/nginx/conf.d:ro
+      - ./nginx/ssl:/etc/nginx/ssl:ro
+    depends_on:
+      - frontend
+      - telegram-bot
+    restart: unless-stopped
+    networks:
+      - rab-network
+    deploy:
+      replicas: 1
+
+networks:
+  rab-network:
+    driver: overlay
+    attachable: true
+
+volumes:
+  ollama_data:
